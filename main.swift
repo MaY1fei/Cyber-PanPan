@@ -191,16 +191,17 @@ final class Toy: NSView {
     var slideStart = 0.0, origin = 0.0, grip = 0.0
     var sliding = false, landed = false, locked = false
     var now:Double {ProcessInfo.processInfo.systemUptime}
-    func detent(){
-        guard gain > 0, kind != 0, kind == 2 || now-clicked >= 0.066 else {return}
+    func detent(beadVelocity:Double = 0, landing:Bool = false){
+        guard gain > 0, kind == 1 || kind == 2 else {return}
+        if kind == 1 && now-clicked < (landing ? 0.035 : 0.066) {return}
         let bank = sounds[kind-1]
         guard !bank.isEmpty else {return}
-        let intensity = min(1,abs(speed)/wheelLimit)
+        let intensity = min(1,abs(beadVelocity)/(0.80*wheelLimit*60))
         clicked = now
         let slot = kind == 2 ? (pair*2 + (target < 0 ? 1 : 0)) : (intensity > 0.55 ? 4+index%3 : index%4)
         let player = bank[slot]
         index += 1
-        let volume = metalGain * (kind == 2 ? 0.83 : Float(0.52 + intensity*0.26))
+        let volume = metalGain * (kind == 2 ? 0.83 : (landing ? 0.36 : Float(0.52 + intensity*0.26)))
         if kind == 1 {
             let rate = Float(0.92+intensity*0.21)
             if ratchet?.play(slot,volume:volume,rate:rate) == true {return}
@@ -250,8 +251,10 @@ final class Toy: NSView {
 
     private var seat: Double?
     private var coastDirection = 0.0
+    private var pendingLanding = false
     private func parkBead() {
         seat = nil
+        pendingLanding = false
         coastDirection = 0
         beadAngle = angle + ((beadAngle-angle)/slot).rounded()*slot
         beadSpeed = 0
@@ -262,16 +265,20 @@ final class Toy: NSView {
         let t = now
         let dt = min(0.075,max(0.001,t-beadTime))
         beadTime = t
+        let oldBall = beadAngle
+        let oldPhase = (oldBall-previousAngle)/slot
         let delta = angle-previousAngle
         previousAngle = angle
         let drive = max(-30,min(30,delta/dt))
         if abs(drive)>0.08 || (!held && speed != 0) {
             seat = nil
+            pendingLanding = false
         }
         if seat == nil && abs(drive)<=0.08 && (held || speed == 0) && abs(beadSpeed)<=1.45 {
             // Keep the same pocket through overshoot, even at a slot boundary.
             let center = angle + ((beadAngle-angle)/slot).rounded()*slot
             seat = center
+            pendingLanding = coastDirection != 0
             if coastDirection != 0 {
                 let distance = center-beadAngle
                 let direction = abs(distance)>0.07 ? (distance>0 ? 1.0 : -1.0) : coastDirection
@@ -307,12 +314,21 @@ final class Toy: NSView {
             }
         }
         rolling = seat == nil || beadRadius-innerRadius>0.0002 || abs(radialVelocity)>0.003 || abs(beadSpeed)>0.045 || abs((seat ?? beadAngle)-beadAngle)>0.003
+        // Compare unwrapped angles so reversing and crossing 2π need no special cases.
+        if let center = seat {
+            if pendingLanding && (oldBall-center)*(beadAngle-center) <= 0 {
+                pendingLanding = false
+                detent(beadVelocity:beadSpeed,landing:true)
+            }
+        } else if abs(beadSpeed) > 0.08 {
+            let phase = (beadAngle-angle)/slot
+            let crossed = phase > oldPhase ? floor(phase) > floor(oldPhase) : ceil(phase) < ceil(oldPhase)
+            if crossed {detent(beadVelocity:beadSpeed)}
+        }
         if !rolling {parkBead()}
     }
     func turn(_ amount:Double){
-        let old = angle
         angle += amount
-        if round(old*12 / .pi) != round(angle*12 / .pi) {detent()}
     }
     // The two plates slide on a common axis. Positions are measured in detents.
     private let stroke = 10.0
